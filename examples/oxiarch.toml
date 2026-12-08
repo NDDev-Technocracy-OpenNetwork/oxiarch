@@ -1,0 +1,87 @@
+[workspace]
+manifest = "Cargo.toml"
+detect_cycles = true
+
+[[layer]]
+name = "app"
+matches = ["apps/*"]
+may_depend_on = ["room", "api", "platform"]
+
+[[layer]]
+name = "room"
+matches = ["rooms/*"]
+exclude = ["rooms/*-api"]
+may_depend_on = ["api", "platform"]
+forbid_dependencies = ["storage-*"]
+forbid_scopes = ["normal", "build", "dev"]
+required_directories = ["src"]
+require_companion_api = "-api"
+
+[[layer]]
+name = "api"
+matches = ["rooms/*-api"]
+may_depend_on = ["platform"]
+
+[[layer]]
+name = "platform"
+matches = ["platform/*"]
+may_depend_on = ["platform"]
+
+[[rooms]]
+crate_name = "inventory"
+symbol = "Inventory"
+schema = "inventory"
+role = "inventory_writer"
+
+[rust]
+role_map = "platform/database/src/roles.rs"
+room_symbol_type = "RoomId"
+companion_api_suffix = "-api"
+db_schema_constant = "DB_SCHEMA"
+db_schema_pattern = '^[a-z][a-z0-9_]*$'
+scan_tests = true
+forbidden_paths = ["legacy::transport"]
+
+[postgres]
+migrations = ["migrations"]
+check_filenames = true
+filename_pattern = '^(?P<version>[0-9]+)_[^.]+\.sql$'
+min_guarded_version = 2
+required_local_settings = ["lock_timeout", "statement_timeout"]
+qualified_tables = true
+row_level_security = true
+allow_global_table_directive = true
+tenant_schemas = ["inventory"]
+require_policy = true
+same_schema_foreign_keys = true
+
+[postgres.tenant_column]
+name = "tenant_id"
+type = "uuid"
+not_null = true
+
+[postgres.grants]
+enabled = true
+
+[postgres.grants.owners]
+shared = "shared_owner"
+
+[[postgres.grants.shared_exceptions]]
+schema = "shared"
+object = "events"
+role = "inventory_writer"
+privileges = ["INSERT"]
+
+[postgres.safety]
+concurrent_indexes = true
+not_null_without_default = true
+foreign_key_not_valid = true
+alter_column_type = true
+lock_table = true
+
+[openapi]
+spec = "api/openapi.json"
+route_prefixes = ["/v1/inventory"]
+extension = "x-operation-ids"
+catalogue = "api/operation-ids.txt"
+pattern = '^inventory:[a-z0-9-]+$'
