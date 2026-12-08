@@ -1,6 +1,7 @@
 [package]
 name = "oxiarch"
 version = "0.1.0"
+authors = ["Danil Silantyev, NDDev"]
 edition = "2024"
 rust-version = "1.100.1"
 license = "Apache-2.0"
@@ -21,20 +22,20 @@ cli = ["dep:clap", "dep:anyhow"]
 openapi = []
 
 [dependencies]
-anyhow = { version = "=1.0.105", optional = true }
-clap = { version = "=4.6.10", features = ["derive"], optional = true }
-regex = "=1.13.2"
-schemars = "=1.2.3"
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.157"
-sqlparser = { version = "=0.64.0", default-features = false, features = ["std"] }
-thiserror = "=2.0.21"
-toml_edit = { version = "=0.25.19", features = ["serde"] }
-walkdir = "=2.5.1"
+anyhow = { version = "1.0.105", optional = true }
+clap = { version = "4.6.10", features = ["derive"], optional = true }
+regex = "1.13.2"
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+sqlparser = { version = "0.64.0", default-features = false, features = ["std"] }
+thiserror = "2.0.21"
+toml_edit = { version = "0.25.19", features = ["serde"] }
+walkdir = "2.5.1"
 
 [dev-dependencies]
-proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
-tempfile = { version = "=3.27.0", default-features = false }
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+tempfile = { version = "3.27.0", default-features = false }
 
 [[bin]]
 name = "oxiarch"
