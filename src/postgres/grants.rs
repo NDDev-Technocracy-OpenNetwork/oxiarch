@@ -110,7 +110,7 @@ impl<'a> Grants<'a> {
             && self.config.shared_exceptions.iter().any(|exception| {
                 exception.schema == schema
                     && exception.object == object
-                    && exception.role == role
+                    && exception.includes_role(role)
                     && actions.iter().all(|action| {
                         let text = action.to_string();
                         let privilege = text.split_ascii_whitespace().next().unwrap_or_default();
@@ -151,4 +151,69 @@ fn explicit_role(grantee: &Grantee) -> Option<String> {
         return None;
     }
     Some(role)
+}
+
+#[cfg(test)]
+mod tests {
+    use sqlparser::ast::Statement;
+    use sqlparser::dialect::PostgreSqlDialect;
+
+    use crate::Config;
+    use crate::postgres::parser;
+
+    use super::Grants;
+
+    const BASE: &str = r#"
+        [postgres.grants]
+        enabled = true
+        [postgres.grants.owners]
+        shared = "owner"
+        [[postgres.grants.shared_exceptions]]
+        schema = "shared"
+        object = "events"
+        privileges = ["INSERT"]
+    "#;
+
+    #[test]
+    fn shared_exception_roles_match_only_the_listed_grantees() {
+        let config =
+            Config::parse(&format!("{BASE}\nroles = [\"writer_one\", \"writer_two\"]")).unwrap();
+        let postgres = config.postgres.unwrap();
+        let grants = Grants::new(&postgres.grants, &[]);
+        let dialect = PostgreSqlDialect {};
+        let mut parser = parser(
+            &dialect,
+            "GRANT INSERT ON shared.events TO writer_one, writer_two, outsider;",
+        )
+        .unwrap();
+        let statements = parser.parse_statements().unwrap();
+        let [Statement::Grant(grant)] = statements.as_slice() else {
+            panic!("{statements:?}");
+        };
+        let problems = grants.violations(grant);
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].contains("outsider"));
+
+        let config = Config::parse(&format!("{BASE}\nrole = \"writer_one\"")).unwrap();
+        let postgres = config.postgres.unwrap();
+        let grants = Grants::new(&postgres.grants, &[]);
+        assert_eq!(grants.violations(grant).len(), 2);
+    }
+
+    #[test]
+    fn shared_exceptions_require_exactly_one_nonempty_role_form() {
+        for roles in [
+            "",
+            "role = \"\"",
+            "roles = []",
+            "roles = [\"\"]",
+            "role = \"writer\"\nroles = [\"other\"]",
+            "role = \"writer\"\nroles = []",
+        ] {
+            assert!(
+                Config::parse(&format!("{BASE}\n{roles}")).is_err(),
+                "{roles:?}"
+            );
+        }
+    }
 }

@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use regex::Regex;
 use sqlparser::ast::AlterDefaultPrivilegesOperation;
 use sqlparser::ast::{
-    AlterColumnOperation, AlterTable, AlterTableOperation, ColumnDef, ColumnOption,
-    ContextModifier, CreateTable, DataType, Expr, ForeignKeyConstraint, Ident, ObjectName,
-    ObjectType, RenameTableNameKind, Set, Statement, TableConstraint,
+    AlterColumnOperation, AlterTable, AlterTableOperation, ArrayElemTypeDef, ColumnDef,
+    ColumnOption, ContextModifier, CreateTable, DataType, Expr, ForeignKeyConstraint, Ident,
+    ObjectName, ObjectType, RenameTableNameKind, Set, Statement, TableConstraint,
 };
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::{Parser, ParserError};
@@ -129,38 +129,63 @@ fn migrations(root: &Path, sources: &[PathBuf]) -> Result<BTreeSet<PathBuf>, Err
 
 struct Tenant<'a> {
     config: &'a TenantColumn,
-    data_type: DataType,
+    data_type: String,
 }
 
 impl<'a> Tenant<'a> {
     fn compile(config: &'a TenantColumn) -> Result<Self, Error> {
-        let dialect = PostgreSqlDialect {};
-        let result = (|| {
-            let mut parser = parser(&dialect, &config.data_type)?;
-            let data_type = parser.parse_data_type()?;
-            if parser.peek_token_ref().token != Token::EOF {
-                return Err(ParserError::ParserError(
-                    "unexpected tokens after type".into(),
-                ));
-            }
-            Ok(data_type)
-        })();
-        let data_type = result.map_err(|error| {
+        let data_type = parse_data_type(&config.data_type).map_err(|error| {
             Error::Config(format!(
                 "invalid tenant column type {:?}: {error}",
                 config.data_type
             ))
         })?;
-        Ok(Self { config, data_type })
+        Ok(Self {
+            config,
+            data_type: tenant_type_name(&data_type),
+        })
     }
 
     fn accepts(&self, column: &KnownColumn) -> bool {
         column
             .data_type
             .as_ref()
-            .is_none_or(|data_type| *data_type == self.data_type.to_string())
+            .is_none_or(|data_type| *data_type == self.data_type)
             && (!self.config.not_null || column.not_null != Some(false))
     }
+}
+
+fn parse_data_type(source: &str) -> Result<DataType, ParserError> {
+    let dialect = PostgreSqlDialect {};
+    let mut parser = parser(&dialect, source)?;
+    let data_type = parser.parse_data_type()?;
+    if parser.peek_token_ref().token != Token::EOF {
+        return Err(ParserError::ParserError(
+            "unexpected tokens after type".into(),
+        ));
+    }
+    Ok(data_type)
+}
+
+fn tenant_type_name(data_type: &DataType) -> String {
+    if let DataType::Array(ArrayElemTypeDef::SquareBracket(element, size)) = data_type {
+        let size = size.map(|size| size.to_string()).unwrap_or_default();
+        return format!("{}[{size}]", tenant_type_name(element));
+    }
+    if let DataType::Custom(name, modifiers) = data_type
+        && let [catalogue, name] = name.0.as_slice()
+        && catalogue
+            .as_ident()
+            .is_some_and(|name| name.value.eq_ignore_ascii_case("pg_catalog"))
+    {
+        let unqualified = DataType::Custom(ObjectName(vec![name.clone()]), modifiers.clone());
+        if let Ok(builtin) = parse_data_type(&unqualified.to_string())
+            && !matches!(builtin, DataType::Custom(..))
+        {
+            return builtin.to_string();
+        }
+    }
+    data_type.to_string()
 }
 
 fn parser<'a>(dialect: &'a PostgreSqlDialect, source: &str) -> Result<Parser<'a>, ParserError> {
@@ -229,7 +254,7 @@ struct KnownColumn {
 impl From<&ColumnDef> for KnownColumn {
     fn from(column: &ColumnDef) -> Self {
         Self {
-            data_type: Some(column.data_type.to_string()),
+            data_type: Some(tenant_type_name(&column.data_type)),
             not_null: Some(not_null(column)),
         }
     }
@@ -514,7 +539,7 @@ impl Migration<'_> {
                             AlterColumnOperation::DropNotNull => column.not_null = Some(false),
                             AlterColumnOperation::SetNotNull => column.not_null = Some(true),
                             AlterColumnOperation::SetDataType { data_type, .. } => {
-                                column.data_type = Some(data_type.to_string())
+                                column.data_type = Some(tenant_type_name(&data_type))
                             }
                             _ => {}
                         }
@@ -601,8 +626,14 @@ impl Migration<'_> {
                 .map(|part| format!("{part:?}"))
                 .collect::<Vec<_>>()
                 .join(".");
+            let tenant_column = self
+                .tenant
+                .and_then(|tenant| table.columns.get(&tenant.config.name));
+            let matching_tenant_column = self.tenant.is_some_and(|tenant| {
+                tenant.config.validate_matching_column && tenant_column.is_some()
+            });
             if self.settings.row_level_security
-                && (table.created || table.security_change.is_some())
+                && (table.created || table.security_change.is_some() || matching_tenant_column)
                 && !(table.enabled && table.forced)
             {
                 self.add(
@@ -620,9 +651,10 @@ impl Migration<'_> {
                     format!("create a row policy for {label} in this migration"),
                 );
             }
-            if let (Some(tenant), [schema, _]) = (self.tenant, name.as_slice())
-                && self.settings.tenant_schemas.contains(schema)
-                && !table.columns.get(&tenant.config.name).map_or_else(
+            let tenant_schema = matches!(name.as_slice(), [schema, _] if self.settings.tenant_schemas.contains(schema));
+            if let Some(tenant) = self.tenant
+                && (tenant_schema || matching_tenant_column)
+                && !tenant_column.map_or_else(
                     || !table.created && !table.removed_columns.contains(&tenant.config.name),
                     |column| tenant.accepts(column),
                 )

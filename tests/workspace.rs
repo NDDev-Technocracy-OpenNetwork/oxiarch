@@ -330,3 +330,153 @@ fn configuration_rejects_unknown_keys_and_invalid_room_types() {
     assert!(schema["properties"]["layer"].is_object());
     assert!(schema["properties"]["postgres"].is_object());
 }
+
+#[test]
+fn workspace_excludes_glob_and_path_members_but_keeps_explicit_members() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        "Cargo.toml",
+        r#"
+        [workspace]
+        members = ["app", "room", "helpers/*"]
+        exclude = ["room", "helpers/skip", "standalone"]
+    "#,
+    );
+    package(
+        root,
+        "app",
+        "app",
+        "[dependencies]\nstandalone = { path = \"../standalone\" }",
+    );
+    package(
+        root,
+        "room",
+        "room",
+        "[dependencies]\nstorage-driver = \"1\"",
+    );
+    package(root, "helpers/keep", "keep", "");
+    package(
+        root,
+        "helpers/skip",
+        "skip",
+        "[dependencies]\nstorage-driver = \"1\"",
+    );
+    package(
+        root,
+        "standalone",
+        "standalone",
+        "[dependencies]\nstorage-driver = \"1\"",
+    );
+    let config = Config::parse(
+        r#"
+        [[layer]]
+        name = "member"
+        matches = ["**"]
+        forbid_dependencies = ["storage-*"]
+    "#,
+    )
+    .unwrap();
+    let report = analyze(root, &config).unwrap();
+    let [diagnostic] = report.diagnostics() else {
+        panic!("{:#?}", report.diagnostics());
+    };
+    assert_eq!(diagnostic.rule, RuleId::ForbiddenDependency);
+    assert_eq!(diagnostic.path, Path::new("room/Cargo.toml"));
+    let graph = dependency_graph(root, &config).unwrap();
+    let names = graph
+        .nodes()
+        .iter()
+        .map(|node| node.package.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["app", "keep", "room"]);
+}
+
+#[test]
+fn companion_schema_is_a_production_crate_root_public_str_constant() {
+    let temp = TempDir::new().unwrap();
+    room(temp.path(), "fn f() { let _ = RoomId::Inventory; }");
+    let config = Config::parse(ROOMS).unwrap();
+    for source in [
+        r#"#[cfg(test)] mod tests { pub const DB_SCHEMA: &str = "inventory"; }"#,
+        r#"mod sub { pub const DB_SCHEMA: &str = "inventory"; }"#,
+        r#"const DB_SCHEMA: &str = "inventory";"#,
+        r#"pub(crate) const DB_SCHEMA: &str = "inventory";"#,
+        r#"pub const DB_SCHEMA: &Other = "inventory";"#,
+        r#"#[cfg(all(test, feature = "sample"))] #[doc = "test marker"] pub const DB_SCHEMA: &str = "inventory";"#,
+        "#![cfg(test)]\npub const DB_SCHEMA: &str = \"inventory\";",
+        r#"pub const DB_SCHEMA: &str = { "inventory" };"#,
+    ] {
+        write(temp.path(), "room-api/library.rs", source);
+        let report = analyze(temp.path(), &config).unwrap();
+        let [diagnostic] = report.diagnostics() else {
+            panic!("{source}: {:#?}", report.diagnostics());
+        };
+        assert_eq!(diagnostic.rule, RuleId::RoomSchema, "{source}");
+    }
+    for source in [
+        r#"pub const DB_SCHEMA: &str = "inventory";"#,
+        r#"pub const DB_SCHEMA: &'static str = "inventory";"#,
+        r#"
+            #[cfg(test)]
+            pub const DB_SCHEMA: &str = "test_schema";
+            #[cfg(not(test))]
+            pub const DB_SCHEMA: &str = "inventory";
+        "#,
+    ] {
+        write(temp.path(), "room-api/library.rs", source);
+        let report = analyze(temp.path(), &config).unwrap();
+        assert!(report.is_clean(), "{source}: {:#?}", report.diagnostics());
+    }
+}
+
+#[test]
+fn configured_room_layer_requires_bindings_for_all_implementation_packages() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    write(root, "Cargo.toml", "[workspace]\nmembers = [\"rooms/*\"]");
+    for name in ["inventory", "inventory-api", "extra", "extra-api"] {
+        package(root, &format!("rooms/{name}"), name, "");
+    }
+    for (api, schema) in [("inventory-api", "inventory"), ("extra-api", "extra")] {
+        write(
+            root,
+            &format!("rooms/{api}/src/lib.rs"),
+            &format!("pub const DB_SCHEMA: &str = {schema:?};"),
+        );
+    }
+    write(
+        root,
+        "roles.rs",
+        r#"match self { Self::Inventory => "inventory_writer" }"#,
+    );
+    let config = r#"
+        [[layer]]
+        name = "room"
+        matches = ["rooms/*"]
+        exclude = ["rooms/*-api"]
+        require_companion_api = "-api"
+
+        [[layer]]
+        name = "api"
+        matches = ["rooms/*-api"]
+    "#;
+    let configured = format!("{config}{ROOMS}\nroom_layer = \"room\"");
+    let report = analyze(root, &Config::parse(&configured).unwrap()).unwrap();
+    let [diagnostic] = report.diagnostics() else {
+        panic!("{:#?}", report.diagnostics());
+    };
+    assert_eq!(diagnostic.rule, RuleId::RoomSchema);
+    assert_eq!(diagnostic.path, Path::new("rooms/extra/Cargo.toml"));
+    assert!(diagnostic.message.contains("has no [[rooms]] binding"));
+    assert!(
+        analyze(root, &Config::parse(&format!("{config}{ROOMS}")).unwrap())
+            .unwrap()
+            .is_clean()
+    );
+    assert!(
+        Config::parse(&configured.replace("room_layer = \"room\"", "room_layer = \"unknown\""))
+            .is_err()
+    );
+}

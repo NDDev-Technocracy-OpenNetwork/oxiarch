@@ -95,6 +95,7 @@ schema = "inventory"
 role = "inventory_writer"
 
 [rust]
+room_layer = "room"
 role_map = "platform/database/src/roles.rs"
 room_symbol_type = "RoomId"
 companion_api_suffix = "-api"
@@ -120,6 +121,7 @@ same_schema_foreign_keys = true
 name = "tenant_id"
 type = "uuid"
 not_null = true
+validate_matching_column = true
 
 [postgres.grants]
 enabled = true
@@ -130,7 +132,7 @@ shared = "shared_owner"
 [[postgres.grants.shared_exceptions]]
 schema = "shared"
 object = "events"
-role = "inventory_writer"
+roles = ["inventory_writer"]
 privileges = ["INSERT"]
 
 [postgres.safety]
@@ -149,7 +151,8 @@ pattern = '^inventory:[a-z0-9-]+$'
 ```
 
 - **Cargo workspace.** The root package, matching members, and in-tree path
-  dependencies are checked. Excluded directories are skipped as members. Layer
+  dependencies are checked. Cargo workspace exclusions filter glob matches
+  and automatic path dependencies. Explicit members are always analyzed. Layer
   matches and excludes use workspace-relative directory paths with `/` as the
   separator and `.` for the root package. `*` and `?` stay within one path
   segment and `**` spans directories. Character classes such as `[a-z]` work
@@ -159,8 +162,11 @@ pattern = '^inventory:[a-z0-9-]+$'
   resolve to package names, including inherited workspace dependencies.
   Declared target-specific, optional, build, and dev edges are analyzed
   independently of the host or currently selected features.
-- **Rust rooms.** The companion API library must declare exactly one string
-  constant with the configured name and schema. The central role-map file
+- **Rust rooms.** Set `[rust].room_layer` to a layer name to require a
+  `[[rooms]]` binding for every package in that layer. The companion API
+  library must declare exactly one crate-root `pub const` with the configured
+  name and schema. Use `&str` or `&'static str` and keep it available outside
+  test builds. The central role-map file
   uses match arms such as `Self::Inventory => "inventory_writer"` or
   `RoomId::Inventory => "inventory_writer"`. Its literal arms must match
   the configured rooms one to one. Each implementation names its own
@@ -176,9 +182,13 @@ pattern = '^inventory:[a-z0-9-]+$'
   `-- oxiarch: global-table` on the line before the table declaration or at
   the end of its statement to exempt it from RLS, tenant and policy rules.
   Tenant schemas, names and grant roles use the exact PostgreSQL identifier
-  after unquoted names have been folded to lowercase. Column types use the
-  PostgreSQL parser's canonical spelling. Shared grants name the exact
-  relation, role and allowed privileges. Anonymous `DO` bodies are opaque.
+  after unquoted names have been folded to lowercase. The tenant column type
+  check accepts PostgreSQL built-ins with or without `pg_catalog` qualification. Set
+  `validate_matching_column = true` to apply the tenant type, nullability and
+  enabled RLS rules when a table declares the key outside `tenant_schemas`.
+  Shared grant exceptions name the exact relation and allowed privileges.
+  Set `role` for one role or `roles` for a nonempty list of roles.
+  Anonymous `DO` bodies are opaque.
   Review procedural SQL and runtime behavior separately.
 - **OpenAPI.** Configure a JSON document and match route prefixes at path
   segment boundaries. An empty prefix list checks all paths. Each operation
@@ -199,7 +209,7 @@ pattern = '^inventory:[a-z0-9-]+$'
 | OXA005 | A package is missing a required directory |
 | OXA006 | A package is missing its companion API |
 | OXA007 | The declared workspace dependency graph contains a cycle |
-| OXA101 | A room or its companion schema constant disagrees with the configuration |
+| OXA101 | A room binding, companion package or public schema constant is missing or invalid |
 | OXA102 | The central match arms disagree with the room-to-role mapping |
 | OXA103 | A room implementation names another room's variant |
 | OXA104 | A room implementation aliases its symbol or imports variants with a glob or brace group |

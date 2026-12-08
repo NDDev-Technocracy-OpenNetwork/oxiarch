@@ -332,3 +332,83 @@ fn tenant_column_uses_the_final_type_name_and_nullability() {
     );
     assert!(report.diagnostics()[0].message.contains("existing"));
 }
+
+#[test]
+fn tenant_types_accept_catalog_qualification_and_keep_other_schemas_distinct() {
+    let settings = r#"
+        [postgres]
+        tenant_schemas = ["inventory"]
+        row_level_security = false
+        [postgres.tenant_column]
+        name = "tenant_id"
+        type = "uuid"
+    "#;
+    for ty in [
+        "uuid",
+        "pg_catalog.uuid",
+        "PG_CATALOG.UUID",
+        "\"pg_catalog\".uuid",
+        "\"PG_CATALOG\".uuid",
+    ] {
+        let create = format!("CREATE TABLE inventory.items (tenant_id {ty} NOT NULL);");
+        let report = run(&create, settings);
+        assert!(report.is_clean(), "{ty}: {:#?}", report.diagnostics());
+    }
+    let input = r#"
+        CREATE TABLE inventory.items (tenant_id text NOT NULL);
+        ALTER TABLE inventory.items ALTER COLUMN tenant_id TYPE "pg_catalog".uuid;
+    "#;
+    assert!(run(input, settings).is_clean());
+    let unqualified = "CREATE TABLE inventory.items (tenant_id uuid NOT NULL);";
+    assert!(
+        run(
+            unqualified,
+            &settings.replace("type = \"uuid\"", "type = \"pg_catalog.uuid\"")
+        )
+        .is_clean()
+    );
+
+    let foreign = "CREATE TABLE inventory.items (tenant_id audit.uuid NOT NULL);";
+    assert_eq!(rules(&run(foreign, settings)), [RuleId::TenantColumn]);
+    let array = "CREATE TABLE inventory.items (tenant_id pg_catalog.uuid[] NOT NULL);";
+    assert!(
+        run(
+            array,
+            &settings.replace("type = \"uuid\"", "type = \"uuid[]\"")
+        )
+        .is_clean()
+    );
+}
+
+#[test]
+fn matching_tenant_columns_extend_type_nullability_and_rls_rules() {
+    let settings = r#"
+        [postgres]
+        tenant_schemas = ["inventory"]
+        allow_global_table_directive = true
+        [postgres.tenant_column]
+        name = "tenant_id"
+        type = "uuid"
+    "#;
+    let enabled = format!("{settings}\nvalidate_matching_column = true");
+    let wrong = "CREATE TABLE audit.events (tenant_id text NOT NULL);";
+    assert_eq!(
+        rules(&run(wrong, &enabled)),
+        [RuleId::RowLevelSecurity, RuleId::TenantColumn]
+    );
+    assert_eq!(rules(&run(wrong, settings)), [RuleId::RowLevelSecurity]);
+    let global = format!("-- oxiarch: global-table\n{wrong}");
+    assert!(run(&global, &enabled).is_clean());
+
+    let rls = "ALTER TABLE audit.events ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;";
+    let nullable = format!("CREATE TABLE audit.events (tenant_id uuid);\n{rls}");
+    assert_eq!(rules(&run(&nullable, &enabled)), [RuleId::TenantColumn]);
+    let correct = format!("CREATE TABLE audit.events (tenant_id uuid NOT NULL);\n{rls}");
+    assert!(run(&correct, &enabled).is_clean());
+
+    let added = "ALTER TABLE audit.events ADD COLUMN tenant_id uuid NOT NULL;";
+    assert_eq!(rules(&run(added, &enabled)), [RuleId::RowLevelSecurity]);
+    assert!(run(added, settings).is_clean());
+    let disabled_rls = enabled.replace("[postgres]", "[postgres]\nrow_level_security = false");
+    assert_eq!(rules(&run(wrong, &disabled_rls)), [RuleId::TenantColumn]);
+}

@@ -98,6 +98,13 @@ impl Config {
             relative(&workspace.manifest)?;
         }
         if let Some(rust) = &self.rust {
+            if let Some(name) = &rust.room_layer
+                && !layer_names.contains(name)
+            {
+                return Err(Error::Config(format!(
+                    "rust.room_layer names unknown layer {name:?}"
+                )));
+            }
             if let Some(pattern) = &rust.db_schema_pattern {
                 regex::Regex::new(pattern)?;
             }
@@ -158,14 +165,14 @@ impl Config {
             for exception in &postgres.grants.shared_exceptions {
                 if exception.schema.is_empty()
                     || exception.object.is_empty()
-                    || exception.role.is_empty()
+                    || !exception.valid_roles()
                     || exception.privileges.is_empty()
                     || exception
                         .privileges
                         .iter()
                         .any(|name| name.is_empty() || name.eq_ignore_ascii_case("all"))
                 {
-                    return Err(Error::Config("grant exceptions require an exact schema, object, role and explicit privileges".into()));
+                    return Err(Error::Config("grant exceptions require an exact schema, object, explicit privileges and either a nonempty role or a nonempty list of roles".into()));
                 }
             }
         }
@@ -269,6 +276,8 @@ pub struct RoomConfig {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct RustConfig {
+    /// Require a room binding for every package in this layer.
+    pub room_layer: Option<String>,
     pub role_map: Option<PathBuf>,
     pub companion_api_suffix: String,
     pub db_schema_constant: String,
@@ -282,6 +291,7 @@ pub struct RustConfig {
 impl Default for RustConfig {
     fn default() -> Self {
         Self {
+            room_layer: None,
             role_map: None,
             companion_api_suffix: "-api".into(),
             db_schema_constant: "DB_SCHEMA".into(),
@@ -343,6 +353,9 @@ pub struct TenantColumn {
     pub data_type: String,
     #[serde(default = "yes")]
     pub not_null: bool,
+    /// Also check tables that declare this column outside the configured tenant schemas.
+    #[serde(default)]
+    pub validate_matching_column: bool,
 }
 
 fn yes() -> bool {
@@ -360,11 +373,37 @@ pub struct GrantConfig {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(extend("oneOf" = [
+    { "required": ["role"], "not": { "required": ["roles"] }, "properties": { "role": { "type": "string", "minLength": 1 } } },
+    { "required": ["roles"], "not": { "required": ["role"] }, "properties": { "roles": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } } } }
+]))]
 pub struct GrantException {
     pub schema: String,
     pub object: String,
-    pub role: String,
+    /// Use either role or roles for this exception.
+    pub role: Option<String>,
+    pub roles: Option<Vec<String>>,
     pub privileges: Vec<String>,
+}
+
+impl GrantException {
+    fn valid_roles(&self) -> bool {
+        match (&self.role, &self.roles) {
+            (Some(role), None) => !role.trim().is_empty(),
+            (None, Some(roles)) => {
+                !roles.is_empty() && roles.iter().all(|role| !role.trim().is_empty())
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn includes_role(&self, role: &str) -> bool {
+        self.role.as_deref() == Some(role)
+            || self
+                .roles
+                .as_ref()
+                .is_some_and(|roles| roles.iter().any(|entry| entry == role))
+    }
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]

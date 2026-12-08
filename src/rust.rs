@@ -39,6 +39,23 @@ pub(crate) fn check(
         .map(|package| package.directory.as_path())
         .collect::<BTreeSet<_>>();
 
+    if let Some(layer) = settings
+        .room_layer
+        .as_ref()
+        .and_then(|name| config.layers.iter().position(|layer| &layer.name == name))
+    {
+        for (name, package) in &workspace.packages {
+            if package.layer == Some(layer) && !rooms.contains_key(name.as_str()) {
+                report.add(
+                    RuleId::RoomSchema,
+                    &package.manifest,
+                    package.span,
+                    format!("room package {name:?} has no [[rooms]] binding"),
+                );
+            }
+        }
+    }
+
     for room in &config.rooms {
         let companion = format!("{}{}", room.crate_name, settings.companion_api_suffix);
         if !workspace.packages.contains_key(&room.crate_name) {
@@ -132,41 +149,72 @@ fn check_schema(
     };
     let tokens = lex(&source);
     let lines = Lines::new(&source);
-    let declarations = tokens
-        .windows(2)
-        .enumerate()
-        .filter(|(_, pair)| pair[0].is("const") && pair[1].is(&settings.db_schema_constant))
-        .map(|(index, _)| {
-            let value = tokens[index + 2..]
-                .iter()
-                .take_while(|token| !token.is(";"))
-                .skip_while(|token| !token.is("="))
-                .skip(1)
-                .collect::<Vec<_>>();
-            let literal = match value.as_slice() {
-                [literal] => literal.text(),
-                _ => None,
-            };
-            (index, literal)
-        })
-        .collect::<Vec<_>>();
+    let declarations = schema_declarations(&source, &tokens, &settings.db_schema_constant);
     let valid = matches!(declarations.as_slice(), [(_, Some(value))]
         if *value == room.schema && pattern.is_none_or(|pattern| pattern.is_match(value)));
     if !valid {
         let span = declarations.first().map_or_else(Span::start, |(index, _)| {
-            lines.span(tokens[*index].start, tokens[index + 1].end)
+            lines.span(tokens[*index].start, tokens[index + 2].end)
         });
         report.add(
             RuleId::RoomSchema,
             &relative,
             span,
             format!(
-                "API for {:?} must declare exactly one {} string constant with value {:?}",
+                "API for {:?} must declare exactly one crate-root public {} string constant with value {:?} outside test-only code",
                 room.crate_name, settings.db_schema_constant, room.schema
             ),
         );
     }
     Ok(())
+}
+
+fn schema_declarations<'a>(
+    source: &str,
+    tokens: &'a [Token<'_>],
+    name: &str,
+) -> Vec<(usize, Option<&'a str>)> {
+    let mut declarations = Vec::new();
+    let mut index = 0;
+    while let Some(token) = tokens.get(index) {
+        if let Some((end, inner)) = attribute(tokens, index) {
+            let args = &tokens[index + 2 + usize::from(inner)..end];
+            index = if test_attribute(args) {
+                skip_item(tokens, end + 1, inner)
+            } else {
+                end + 1
+            };
+            continue;
+        }
+        if let Some((open, close)) = [("{", "}"), ("(", ")"), ("[", "]")]
+            .into_iter()
+            .find(|(open, _)| token.is(open))
+        {
+            index = closing(tokens, index, open, close).map_or(tokens.len(), |end| end + 1);
+            continue;
+        }
+        if token.is("pub") && is(tokens, index + 1, "const") && is(tokens, index + 2, name) {
+            let tail = &tokens[index + 3..];
+            let kind = if tail
+                .get(2)
+                .is_some_and(|lifetime| &source[lifetime.start..lifetime.end] == "'static")
+            {
+                3
+            } else {
+                2
+            };
+            let literal = (is(tail, 0, ":")
+                && is(tail, 1, "&")
+                && is(tail, kind, "str")
+                && is(tail, kind + 1, "=")
+                && is(tail, kind + 3, ";"))
+            .then(|| tail[kind + 2].text())
+            .flatten();
+            declarations.push((index, literal));
+        }
+        index += 1;
+    }
+    declarations
 }
 
 fn check_roles(
@@ -386,6 +434,9 @@ impl Scanner<'_> {
 }
 
 fn attribute(tokens: &[Token<'_>], index: usize) -> Option<(usize, bool)> {
+    if !is(tokens, index, "#") {
+        return None;
+    }
     let inner = is(tokens, index + 1, "!");
     let start = index + 1 + usize::from(inner);
     if !is(tokens, start, "[") {

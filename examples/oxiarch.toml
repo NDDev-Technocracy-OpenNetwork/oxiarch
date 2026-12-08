@@ -34,6 +34,7 @@ schema = "inventory"
 role = "inventory_writer"
 
 [rust]
+room_layer = "room"
 role_map = "platform/database/src/roles.rs"
 room_symbol_type = "RoomId"
 companion_api_suffix = "-api"
@@ -59,6 +60,7 @@ same_schema_foreign_keys = true
 name = "tenant_id"
 type = "uuid"
 not_null = true
+validate_matching_column = true
 
 [postgres.grants]
 enabled = true
@@ -69,7 +71,7 @@ shared = "shared_owner"
 [[postgres.grants.shared_exceptions]]
 schema = "shared"
 object = "events"
-role = "inventory_writer"
+roles = ["inventory_writer"]
 privileges = ["INSERT"]
 
 [postgres.safety]

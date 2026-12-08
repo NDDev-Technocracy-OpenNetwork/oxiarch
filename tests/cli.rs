@@ -69,6 +69,23 @@ fn schema_and_graph_commands_write_to_stdout() {
     assert!(output.status.success());
     let schema: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(schema["properties"]["workspace"].is_object());
+    assert!(schema["$defs"]["RustConfig"]["properties"]["room_layer"].is_object());
+    let matching = &schema["$defs"]["TenantColumn"]["properties"]["validate_matching_column"];
+    assert_eq!(matching["type"], "boolean");
+    assert_eq!(matching["default"], false);
+    let exception = &schema["$defs"]["GrantException"];
+    assert!(exception["properties"]["role"].is_object());
+    assert!(exception["properties"]["roles"].is_object());
+    assert_eq!(
+        exception["oneOf"][0]["required"],
+        serde_json::json!(["role"])
+    );
+    assert_eq!(
+        exception["oneOf"][1]["required"],
+        serde_json::json!(["roles"])
+    );
+
+    oxiarch::Config::parse(include_str!("../examples/oxiarch.toml")).unwrap();
 
     let temp = TempDir::new().unwrap();
     std::fs::write(

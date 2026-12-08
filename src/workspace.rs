@@ -13,9 +13,9 @@ use crate::{Error, Report, RuleId, Span, files, read};
 pub(crate) struct Package {
     pub(crate) directory: PathBuf,
     pub(crate) library: Option<PathBuf>,
-    manifest: PathBuf,
-    span: Span,
-    layer: Option<usize>,
+    pub(crate) manifest: PathBuf,
+    pub(crate) span: Span,
+    pub(crate) layer: Option<usize>,
     dependencies: Vec<Dependency>,
 }
 
@@ -240,12 +240,11 @@ fn discover(
             });
         }
         let manifest = directory.join("Cargo.toml");
-        matched[index] = excluded(base, &directory, exclusions)
-            || manifest.try_exists().map_err(|source| Error::Io {
-                path: manifest.clone(),
-                source,
-            })?;
-        if matched[index] && !excluded(base, &directory, exclusions) {
+        matched[index] = manifest.try_exists().map_err(|source| Error::Io {
+            path: manifest.clone(),
+            source,
+        })?;
+        if matched[index] {
             manifests.insert((manifest, true));
         }
     }
