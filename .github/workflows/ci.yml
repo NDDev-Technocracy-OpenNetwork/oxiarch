@@ -1,0 +1,62 @@
+name: check
+
+on:
+  pull_request:
+    branches: [dev, main]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    uses: NDDev-Technocracy-OpenNetwork/nddev-ci/.github/workflows/check.yml@8c8177ec5a43c49cb00602e11fafb62d41e9895d # v0.7.1
+    with:
+      mode: public-hosted
+      hosted-runner: ubuntu-24.04
+      setup: true
+      rust-version: '1.100.1'
+      rust-components: clippy,rustfmt
+      tools: cargo-deny@0.22.2,cargo-nextest@0.9.152,cargo-shear@1.14.1
+
+  matrix:
+    name: Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup show active-toolchain
+      - uses: NDDev-Technocracy-OpenNetwork/nddev-ci/actions/hosted-cache@8c8177ec5a43c49cb00602e11fafb62d41e9895d # v0.7.1
+      - name: Test with all features
+        run: cargo test --locked --all-features
+      - name: Test with no default features
+        run: cargo test --locked --no-default-features
+      - name: Build documentation
+        env:
+          RUSTDOCFLAGS: --cfg docsrs -D warnings
+        run: cargo doc --locked --no-deps --all-features
+      - name: Verify the package file list and size
+        run: |
+          cargo package --locked --list
+          cargo package --locked --no-verify
+          test "$(wc -c < target/package/oxiarch-0.1.0.crate)" -lt 1048576
