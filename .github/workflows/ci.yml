@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   check:
-    uses: NDDev-Technocracy-OpenNetwork/nddev-ci/.github/workflows/check.yml@8c8177ec5a43c49cb00602e11fafb62d41e9895d # v0.7.1
+    uses: NDDev-Technocracy-OpenNetwork/nddev-ci/.github/workflows/check.yml@096e95d281017590d46b20813b13856fc7bfd805 # v0.7.2
     with:
       mode: public-hosted
       hosted-runner: ubuntu-24.04
@@ -46,7 +46,7 @@ jobs:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
         run: rustup show active-toolchain
-      - uses: NDDev-Technocracy-OpenNetwork/nddev-ci/actions/hosted-cache@8c8177ec5a43c49cb00602e11fafb62d41e9895d # v0.7.1
+      - uses: NDDev-Technocracy-OpenNetwork/nddev-ci/actions/hosted-cache@096e95d281017590d46b20813b13856fc7bfd805 # v0.7.2
       - name: Test with all features
         run: cargo test --locked --all-features
       - name: Test with no default features
